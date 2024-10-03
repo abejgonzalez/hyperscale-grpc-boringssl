@@ -136,6 +136,7 @@ crypto_headers = [
     "src/include/openssl/aead.h",
     "src/include/openssl/aes.h",
     "src/include/openssl/rocc.h",
+    "src/include/openssl/crypto_rocc.h",
     "src/include/openssl/arm_arch.h",
     "src/include/openssl/asm_base.h",
     "src/include/openssl/asn1.h",
@@ -290,6 +291,7 @@ crypto_internal_headers = [
 ]
 
 crypto_sources = [
+    "src/crypto/fipsmodule/cipher/crypto_rocc.c",
     "src/crypto/asn1/a_bitstr.c",
     "src/crypto/asn1/a_bool.c",
     "src/crypto/asn1/a_d2i_fp.c",

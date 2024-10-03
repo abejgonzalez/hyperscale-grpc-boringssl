@@ -1121,6 +1121,13 @@ static bool ssl_cipher_process_rulestr(const char *rule_str,
       ssl_cipher_apply_rule(cipher_id, &alias, rule, -1, in_group, head_p,
                             tail_p);
     }
+
+    for (j = 0; j < OPENSSL_ARRAY_SIZE(kCiphers); j++) {
+      const SSL_CIPHER *cipher = &kCiphers[j];
+      if (cipher_id == cipher->id) {
+        printf("ABE DEBUG: End -> CIPHER_CHOSEN: %d %s\n", cipher_id, cipher->standard_name);
+      }
+    }
   }
 
   if (in_group) {

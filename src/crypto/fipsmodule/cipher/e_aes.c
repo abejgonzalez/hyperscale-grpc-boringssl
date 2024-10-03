@@ -58,7 +58,10 @@
 #include <openssl/mem.h>
 #include <openssl/nid.h>
 #include <openssl/rand.h>
+#if defined(USE_DECRYPT_ACC) || defined(USE_ENCRYPT_ACC)
 #include <openssl/rocc.h>
+#include <openssl/crypto_rocc.h>
+#endif
 
 #include "internal.h"
 #include "../../internal.h"
@@ -238,12 +241,52 @@ static int aes_cbc_cipher(EVP_CIPHER_CTX *ctx, uint8_t *out, const uint8_t *in,
                           size_t len) {
   EVP_AES_KEY *dat = (EVP_AES_KEY *)ctx->cipher_data;
 
+  printf("~~~~~~~~~~~~~~ Doing CBC encrypt/decrypt: %lu %lu\n", len, len % 16);
+
   if (dat->stream.cbc) {
     (*dat->stream.cbc)(in, out, len, &dat->ks.ks, ctx->iv, ctx->encrypt);
   } else if (ctx->encrypt) {
+#ifndef USE_ENCRYPT_ACC
     CRYPTO_cbc128_encrypt(in, out, len, &dat->ks.ks, ctx->iv, dat->block);
+#else
+    AESCBCPinPages();
+    uint8_t* ciphertext_area = AESCBCAccelSetup(len);
+    uint64_t zerokey[2] = {0};
+    AESCBCAccel(
+      true,
+      in,
+      len,
+      zerokey[0],
+      zerokey[1],
+      ((uint64_t*)(&dat->ks.ks))[0],
+      ((uint64_t*)(&dat->ks.ks))[1],
+      ((uint64_t*)(ctx->iv))[0],
+      ((uint64_t*)(ctx->iv))[1],
+      ciphertext_area);
+    OPENSSL_memcpy(out, ciphertext_area, len); // TODO: potentially remove
+    AESCBCUnpinPages();
+#endif
   } else {
+#ifndef USE_DECRYPT_ACC
     CRYPTO_cbc128_decrypt(in, out, len, &dat->ks.ks, ctx->iv, dat->block);
+#else
+    AESCBCPinPages();
+    uint8_t* plaintext_area = AESCBCAccelSetup(len);
+    uint64_t zerokey[2] = {0};
+    AESCBCAccel(
+      false,
+      in,
+      len,
+      zerokey[0],
+      zerokey[1],
+      ((uint64_t*)(&dat->ks.ks))[0],
+      ((uint64_t*)(&dat->ks.ks))[1],
+      ((uint64_t*)(ctx->iv))[0],
+      ((uint64_t*)(ctx->iv))[1],
+      plaintext_area);
+    OPENSSL_memcpy(out, plaintext_area, len); // TODO: potentially remove (if non-overlapping), also assumes len%16=0
+    AESCBCUnpinPages();
+#endif
   }
 
   return 1;
@@ -862,100 +905,8 @@ DEFINE_LOCAL_DATA(EVP_CIPHER, aes_hw_256_ecb) {
 
 #else
 
-#define PAGESIZE_BYTES 4096
-
-#define AES256_OPCODE 1
-
-#define FUNCT_SFENCE 0
-#define FUNCT_SRC_INFO 1
-#define FUNCT_MODE 4
-#define FUNCT_KEY_0 5
-#define FUNCT_KEY_1 6
-#define FUNCT_DEST_INFO 2
-#define FUNCT_CHECK_COMPLETION 3
-
-// AJG
-static int aes_rocc_ecb_cipher(EVP_CIPHER_CTX *ctx, uint8_t *out,
-                             const uint8_t *in, size_t len) {
-  printf("Executing AES 256 ECB on %p -> %p (%ld bytes)\n", in, out, len);
-
-  // exit is len to operate on in bytes is less than block size
-  size_t bl = ctx->cipher->block_size;
-  if (len < bl) {
-    return 1;
-  }
-
-  // accelerator doesn't pad, ensure all data is multiple of block size
-  if (!(len % bl)) {
-    return 1;
-  }
-
-  // setup region to encrypt/decrypt into?
-  // TODO: assumes *out is already allocated?
-  for (uint64_t i = 0; i < len; i += PAGESIZE_BYTES) {
-    out[i] = 0;
-  }
-  assert((uint64_t)out & 0x7 == 0);
-
-  ROCC_INSTRUCTION(AES256_OPCODE, FUNCT_SFENCE);
-
-  volatile int completion_flag = 0;
-  EVP_AES_KEY *dat = (EVP_AES_KEY *)ctx->cipher_data;
-  AES_KEY *key_s = &dat->ks.ks;
-  uint64_t *key = key_s->rd_key; // technically this is an array of uint32_t[4 * N], but the 1st N bytes are the key
-
-  ROCC_INSTRUCTION_SS(AES256_OPCODE,
-                      (uint64_t)in,
-                      (uint64_t)len,
-                      FUNCT_SRC_INFO);
-
-  ROCC_INSTRUCTION_SS(AES256_OPCODE,
-                      (uint64_t)key[0],
-                      (uint64_t)key[1],
-                      FUNCT_KEY_0);
-
-  ROCC_INSTRUCTION_SS(AES256_OPCODE,
-                      (uint64_t)key[2],
-                      (uint64_t)key[3],
-                      FUNCT_KEY_1);
-
-  ROCC_INSTRUCTION_S(AES256_OPCODE,
-                      (uint64_t)ctx->encrypt,
-                      FUNCT_MODE);
-
-  ROCC_INSTRUCTION_SS(AES256_OPCODE,
-                      (uint64_t)out,
-                      (uint64_t)&completion_flag,
-                      FUNCT_DEST_INFO);
-
-  uint64_t retval;
-  ROCC_INSTRUCTION_D(AES256_OPCODE, retval, FUNCT_CHECK_COMPLETION);
-  asm volatile ("fence");
-
-  while (! *(completion_flag)) {
-      asm volatile ("fence");
-  }
-
-  return 1;
-}
-
-DEFINE_LOCAL_DATA(EVP_CIPHER, aes_rocc_256_ecb) {
-  memset(out, 0, sizeof(EVP_CIPHER));
-
-  out->nid = NID_aes_256_ecb;
-  out->block_size = 16;
-  out->key_len = 32;
-  out->ctx_size = sizeof(EVP_AES_KEY);
-  out->flags = EVP_CIPH_ECB_MODE;
-  out->init = aes_init_key;
-  out->cipher = aes_rocc_ecb_cipher;
-}
-
 #define EVP_ECB_CIPHER_FUNCTION(keybits)            \
   const EVP_CIPHER *EVP_aes_##keybits##_ecb(void) { \
-    if (keybits == 256) {
-      return aes_rocc_256_ecb();
-    }
     return aes_##keybits##_ecb_generic();           \
   }
 
