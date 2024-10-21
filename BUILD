@@ -134,6 +134,9 @@ cc_library(
     name = "crypto",
     srcs = crypto_sources + crypto_internal_headers + asm_sources,
     hdrs = crypto_headers + fips_fragments,
+    deps = [
+      "@local_rocc//:rocc_crypto"
+    ],
     copts = boringssl_copts_c11,
     includes = ["src/include"],
     linkopts = select({
