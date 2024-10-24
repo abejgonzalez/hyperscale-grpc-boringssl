@@ -49,7 +49,6 @@
 #include <openssl/aes.h>
 
 #include <assert.h>
-#include <stdio.h>
 
 #include "../aes/internal.h"
 #include "../modes/internal.h"
@@ -96,9 +95,6 @@ void AES_ecb_encrypt(const uint8_t *in, uint8_t *out, const AES_KEY *key,
 
 void AES_cbc_encrypt(const uint8_t *in, uint8_t *out, size_t len,
                      const AES_KEY *key, uint8_t *ivec, const int enc) {
-  printf("ABE DEBUG: AES_cbc_encrypt\n");
-  fprintf(stderr, "ABE DEBUG: AES_cbc_encrypt\n");
-  fflush(stdout);
   if (hwaes_capable()) {
     aes_hw_cbc_encrypt(in, out, len, key, ivec, enc);
   } else if (!vpaes_capable()) {
