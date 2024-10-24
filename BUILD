@@ -135,7 +135,9 @@ cc_library(
     srcs = crypto_sources + crypto_internal_headers + asm_sources,
     hdrs = crypto_headers + fips_fragments,
     deps = [
-      "@local_rocc//:rocc_crypto"
+      "@local_rocc//:rocc_crypto",
+      "@local_rocc//:rerocc_scheduler",
+      "@local_rocc//:helpers"
     ],
     copts = boringssl_copts_c11,
     includes = ["src/include"],

@@ -59,8 +59,9 @@
 #include <openssl/nid.h>
 #include <openssl/rand.h>
 #if defined(USE_DECRYPT_ACC) || defined(USE_ENCRYPT_ACC)
-#include <openssl/rocc.h>
-#include <openssl/crypto_rocc.h>
+#include "crypto_rocc.h"
+#include "rerocc_scheduler.h"
+#include "helpers.h"
 #endif
 
 #include "internal.h"
@@ -241,51 +242,54 @@ static int aes_cbc_cipher(EVP_CIPHER_CTX *ctx, uint8_t *out, const uint8_t *in,
                           size_t len) {
   EVP_AES_KEY *dat = (EVP_AES_KEY *)ctx->cipher_data;
 
-  printf("~~~~~~~~~~~~~~ Doing CBC encrypt/decrypt: %lu %lu\n", len, len % 16);
-
+  uint64_t zerokey[2] = {0};
   if (dat->stream.cbc) {
     (*dat->stream.cbc)(in, out, len, &dat->ks.ks, ctx->iv, ctx->encrypt);
-  } else if (ctx->encrypt) {
-#ifndef USE_ENCRYPT_ACC
-    CRYPTO_cbc128_encrypt(in, out, len, &dat->ks.ks, ctx->iv, dat->block);
-#else
-    AESCBCPinPages();
-    uint8_t* ciphertext_area = AESCBCAccelSetup(len);
-    uint64_t zerokey[2] = {0};
-    AESCBCAccel(
-      true,
-      in,
-      len,
-      zerokey[0],
-      zerokey[1],
-      ((uint64_t*)(&dat->ks.ks))[0],
-      ((uint64_t*)(&dat->ks.ks))[1],
-      ((uint64_t*)(ctx->iv))[0],
-      ((uint64_t*)(ctx->iv))[1],
-      ciphertext_area);
-    OPENSSL_memcpy(out, ciphertext_area, len); // TODO: potentially remove
-    AESCBCUnpinPages();
-#endif
   } else {
-#ifndef USE_DECRYPT_ACC
-    CRYPTO_cbc128_decrypt(in, out, len, &dat->ks.ks, ctx->iv, dat->block);
+#if defined(USE_ENCRYPT_ACC) && defined(USE_DECRYPT_ACC)
+    metadata_t metadata;
+    metadata.size = len;
+    metadata.acc_type = ENCRYPT_DECRYPT;
+    metadata.opcode = AES_OPCODE;
+    metadata.enc_or_dec = ctx->encrypt;
+    schedule_run_on_acc(&metadata);
+    if (metadata.given_accelerator) {
+      //ForcePagedInOverride(in, len, true);
+      ForcePagedInOverride(out, len, true);
+      uint64_t t0 = rdcycle();
+      AESCBCAccel(
+        ctx->encrypt,
+        in,
+        len,
+        zerokey[0],
+        zerokey[1],
+        ((uint64_t*)(&dat->ks.ks))[0],
+        ((uint64_t*)(&dat->ks.ks))[1],
+        ((uint64_t*)(ctx->iv))[0],
+        ((uint64_t*)(ctx->iv))[1],
+        out);
+      uint64_t t1 = rdcycle();
+      //ForcePagedOutOverride(in, len, true);
+      ForcePagedOutOverride(out, len, true);
+      metadata.runtime = t1 - t0;
+      schedule_release_and_update(&metadata);
+    } else {
+      uint64_t t0 = rdcycle();
+      if (ctx->encrypt) {
+        CRYPTO_cbc128_encrypt(in, out, len, &dat->ks.ks, ctx->iv, dat->block);
+      } else {
+        CRYPTO_cbc128_decrypt(in, out, len, &dat->ks.ks, ctx->iv, dat->block);
+      }
+      uint64_t t1 = rdcycle();
+      metadata.runtime = t1 - t0;
+      schedule_release_and_update(&metadata);
+    }
 #else
-    AESCBCPinPages();
-    uint8_t* plaintext_area = AESCBCAccelSetup(len);
-    uint64_t zerokey[2] = {0};
-    AESCBCAccel(
-      false,
-      in,
-      len,
-      zerokey[0],
-      zerokey[1],
-      ((uint64_t*)(&dat->ks.ks))[0],
-      ((uint64_t*)(&dat->ks.ks))[1],
-      ((uint64_t*)(ctx->iv))[0],
-      ((uint64_t*)(ctx->iv))[1],
-      plaintext_area);
-    OPENSSL_memcpy(out, plaintext_area, len); // TODO: potentially remove (if non-overlapping), also assumes len%16=0
-    AESCBCUnpinPages();
+    if (ctx->encrypt) {
+      CRYPTO_cbc128_encrypt(in, out, len, &dat->ks.ks, ctx->iv, dat->block);
+    } else {
+      CRYPTO_cbc128_decrypt(in, out, len, &dat->ks.ks, ctx->iv, dat->block);
+    }
 #endif
   }
 
