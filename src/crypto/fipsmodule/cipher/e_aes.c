@@ -241,11 +241,11 @@ static int aes_cbc_cipher(EVP_CIPHER_CTX *ctx, uint8_t *out, const uint8_t *in,
                           size_t len) {
   EVP_AES_KEY *dat = (EVP_AES_KEY *)ctx->cipher_data;
 
-  uint64_t zerokey[2] = {0};
   if (dat->stream.cbc) {
     (*dat->stream.cbc)(in, out, len, &dat->ks.ks, ctx->iv, ctx->encrypt);
   } else {
 #if defined(USE_ENCRYPT_ACC) && defined(USE_DECRYPT_ACC)
+    uint64_t zerokey[2] = {0};
     metadata_t metadata;
     metadata.size = len;
     metadata.acc_type = ENCRYPT_DECRYPT;
