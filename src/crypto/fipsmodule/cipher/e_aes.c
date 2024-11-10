@@ -144,6 +144,7 @@ typedef struct {
 
 static int aes_init_key(EVP_CIPHER_CTX *ctx, const uint8_t *key,
                         const uint8_t *iv, int enc) {
+  //printf("aes_init_key: iv64:%016lx key64:%016lx enc:%d\n", *((uint64_t*)iv), *((uint64_t*)key), enc);
   int ret;
   EVP_AES_KEY *dat = (EVP_AES_KEY *)ctx->cipher_data;
   const int mode = ctx->cipher->flags & EVP_CIPH_MODE_MASK;
@@ -237,60 +238,122 @@ static int aes_init_key(EVP_CIPHER_CTX *ctx, const uint8_t *key,
   return 1;
 }
 
+// static void print_blocks(const char* prefix, uint8_t* in, size_t len) {
+//   for (size_t i = 0; i < len/16; i++) {
+//     uint64_t* data64_1 = ((uint64_t*)in) + (2*i) + 1;
+//     uint64_t* data64_0 = ((uint64_t*)in) + (2*i) + 0;
+//     printf("%s[%ld]=%016lx%016lx\n", prefix, i, *data64_1, *data64_0);
+//   }
+// }
+//
+// static void compare_blocks(const char* prefix, uint8_t* l, uint8_t* r, size_t len) {
+//   for (size_t i = 0; i < len; i++) {
+//     if (l[i] != r[i]) {
+//       printf("FAILED: %s\n", prefix);
+//       fflush(stdout);
+//       exit(1);
+//     }
+//   }
+// }
+
+// out and in are not guaranteed to be in non-overlapping buffers
 static int aes_cbc_cipher(EVP_CIPHER_CTX *ctx, uint8_t *out, const uint8_t *in,
                           size_t len) {
   EVP_AES_KEY *dat = (EVP_AES_KEY *)ctx->cipher_data;
-
-  if (dat->stream.cbc) {
-    (*dat->stream.cbc)(in, out, len, &dat->ks.ks, ctx->iv, ctx->encrypt);
-  } else {
+  // dont use stream block function, instead directly invoke accelerator here
 #if defined(USE_ENCRYPT_ACC) && defined(USE_DECRYPT_ACC)
-    uint64_t zerokey[2] = {0};
-    metadata_t metadata;
-    metadata.size = len;
-    metadata.acc_type = ENCRYPT_DECRYPT;
-    metadata.opcode = AES_OPCODE;
-    metadata.enc_or_dec = ctx->encrypt;
-    schedule_run_on_acc(&metadata);
-    if (metadata.given_accelerator) {
-      //ForcePagedInOverride(in, len, true);
-      ForcePagedInOverride(out, len, true);
-      uint64_t t0 = rdcycle();
-      AESCBCAccel(
-        ctx->encrypt,
-        in,
-        len,
-        zerokey[0],
-        zerokey[1],
-        ((uint64_t*)(&dat->ks.ks))[0],
-        ((uint64_t*)(&dat->ks.ks))[1],
-        ((uint64_t*)(ctx->iv))[0],
-        ((uint64_t*)(ctx->iv))[1],
-        out);
-      uint64_t t1 = rdcycle();
-      //ForcePagedOutOverride(in, len, true);
-      ForcePagedOutOverride(out, len, true);
-      metadata.runtime = t1 - t0;
-      schedule_release_and_update(&metadata);
-    } else {
-      uint64_t t0 = rdcycle();
-      if (ctx->encrypt) {
-        CRYPTO_cbc128_encrypt(in, out, len, &dat->ks.ks, ctx->iv, dat->block);
-      } else {
-        CRYPTO_cbc128_decrypt(in, out, len, &dat->ks.ks, ctx->iv, dat->block);
-      }
-      uint64_t t1 = rdcycle();
-      metadata.runtime = t1 - t0;
-      schedule_release_and_update(&metadata);
+  metadata_t metadata;
+  metadata.size = len;
+  metadata.acc_type = ENCRYPT_DECRYPT;
+  metadata.opcode = AES_OPCODE;
+  metadata.enc_or_dec = ctx->encrypt;
+  schedule_run_on_acc(&metadata);
+  if (metadata.given_accelerator) {
+    uint8_t uncompact_key[16];
+    aes_nohw_uncompact_block(uncompact_key, (const aes_word_t*)&dat->ks.ks.rd_key);
+    uint8_t* acc_out = malloc(len); // needed since buffers could be overlapping, play it safe
+    // printf("enc:%d len:%ld\n", ctx->encrypt, len);
+    // printf("in:%p out:%p\n", in, out);
+    // print_blocks("key", (uint8_t*)uncompact_key, 16);
+    // print_blocks("iv", (uint8_t*)ctx->iv, 16);
+    // print_blocks("og_in", (uint8_t*)in, len);
+    // print_blocks("og_out", (uint8_t*)out, len);
+    // uint8_t* cpu_in = malloc(len);
+    // OPENSSL_memmove(cpu_in, in, len);
+    // uint8_t* cpu_out = malloc(len);
+    // OPENSSL_memmove(cpu_out, out, len);
+    // uint8_t* cpu_iv = malloc(16);
+    // OPENSSL_memmove(cpu_iv, ctx->iv, 16);
+    //ForcePagedInOverride(in, len, true);
+    ForcePagedInOverride(acc_out, len, true);
+    uint64_t t0 = rdcycle();
+    AESCBCAccel(
+      ctx->encrypt,
+      in,
+      len,
+      ((uint64_t*)(uncompact_key))[0],
+      ((uint64_t*)(uncompact_key))[1],
+      0,
+      0,
+      ((uint64_t*)(ctx->iv))[0],
+      ((uint64_t*)(ctx->iv))[1],
+      acc_out);
+    uint64_t t1 = rdcycle();
+    //ForcePagedOutOverride(in, len, true);
+    ForcePagedOutOverride(acc_out, len, true);
+    metadata.runtime = t1 - t0;
+    schedule_release_and_update(&metadata);
+    // print_blocks("acc_out", (uint8_t*)acc_out, len);
+    // if (ctx->encrypt) {
+    //   CRYPTO_cbc128_encrypt(cpu_in, cpu_out, len, &dat->ks.ks, cpu_iv, dat->block);
+    // } else {
+    //   CRYPTO_cbc128_decrypt(cpu_in, cpu_out, len, &dat->ks.ks, cpu_iv, dat->block);
+    // }
+    // print_blocks("cpu_in", (uint8_t*)cpu_in, len);
+    // print_blocks("cpu_out", (uint8_t*)cpu_out, len);
+    // print_blocks("cpu_iv", (uint8_t*)cpu_iv, 16);
+    // printf("cpu_in:%p cpu_out:%p cpu_iv:%p\n", cpu_in, cpu_out, cpu_iv);
+    if (!ctx->encrypt) {
+      // weirdly the decrypt code modifies iv with the last block of the input
+      // must be done before modifying out since out/in can overlap (you want the iv=in[last])
+      OPENSSL_memmove(ctx->iv, in + len - 16, 16);
     }
-#else
+    // print_blocks("iv", (uint8_t*)ctx->iv, 16);
+    // compare_blocks("cpu_out v acc_out", cpu_out, acc_out, len);
+    OPENSSL_memmove(out, acc_out, len);
+    if (ctx->encrypt) {
+      // or in this case iv=out[last]
+      // has to happen after acc_out->out so you get the right value of out
+      OPENSSL_memmove(ctx->iv, out + len - 16, 16);
+    }
+    // print_blocks("iv", (uint8_t*)ctx->iv, 16);
+    // compare_blocks("cpu_iv v ctx->iv", cpu_iv, ctx->iv, 16);
+    // print_blocks("og_in", (uint8_t*)in, len);
+    // print_blocks("og_out", (uint8_t*)out, len);
+    // print_blocks("(after cpu) iv", (uint8_t*)ctx->iv, 16);
+    // if (!ctx->encrypt)
+    //   exit(1);
+    free(acc_out);
+    // free(cpu_in);
+    // free(cpu_out);
+  } else {
+    uint64_t t0 = rdcycle();
     if (ctx->encrypt) {
       CRYPTO_cbc128_encrypt(in, out, len, &dat->ks.ks, ctx->iv, dat->block);
     } else {
       CRYPTO_cbc128_decrypt(in, out, len, &dat->ks.ks, ctx->iv, dat->block);
     }
-#endif
+    uint64_t t1 = rdcycle();
+    metadata.runtime = t1 - t0;
+    schedule_release_and_update(&metadata);
   }
+#else
+  if (ctx->encrypt) {
+    CRYPTO_cbc128_encrypt(in, out, len, &dat->ks.ks, ctx->iv, dat->block);
+  } else {
+    CRYPTO_cbc128_decrypt(in, out, len, &dat->ks.ks, ctx->iv, dat->block);
+  }
+#endif
 
   return 1;
 }
