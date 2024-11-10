@@ -264,9 +264,8 @@ static int aes_cbc_cipher(EVP_CIPHER_CTX *ctx, uint8_t *out, const uint8_t *in,
 #if defined(USE_ENCRYPT_ACC) && defined(USE_DECRYPT_ACC)
   metadata_t metadata;
   metadata.size = len;
-  metadata.acc_type = ENCRYPT_DECRYPT;
+  metadata.acc_type = ctx->encrypt ? ENCRYPT : DECRYPT;
   metadata.opcode = AES_OPCODE;
-  metadata.enc_or_dec = ctx->encrypt;
   schedule_run_on_acc(&metadata);
   if (metadata.given_accelerator) {
     uint8_t uncompact_key[16];
@@ -301,7 +300,7 @@ static int aes_cbc_cipher(EVP_CIPHER_CTX *ctx, uint8_t *out, const uint8_t *in,
     uint64_t t1 = rdcycle();
     //ForcePagedOutOverride(in, len, true);
     ForcePagedOutOverride(acc_out, len, true);
-    metadata.runtime = t1 - t0;
+    metadata.runtime_cycles = t1 - t0;
     schedule_release_and_update(&metadata);
     // print_blocks("acc_out", (uint8_t*)acc_out, len);
     // if (ctx->encrypt) {
@@ -344,7 +343,7 @@ static int aes_cbc_cipher(EVP_CIPHER_CTX *ctx, uint8_t *out, const uint8_t *in,
       CRYPTO_cbc128_decrypt(in, out, len, &dat->ks.ks, ctx->iv, dat->block);
     }
     uint64_t t1 = rdcycle();
-    metadata.runtime = t1 - t0;
+    metadata.runtime_cycles = t1 - t0;
     schedule_release_and_update(&metadata);
   }
 #else
